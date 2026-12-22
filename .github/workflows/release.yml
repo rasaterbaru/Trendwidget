@@ -1,50 +1,78 @@
-name: Build Release APK
+name: Build & Release Final (Signed)
+
 on:
   workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Nama Versi Rilis (contoh: v1.0.1)'
+        required: true
+        default: 'v1.0.0'
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  build-release:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
-      - name: Extract proyek.zip
-        run: unzip -o proyek.zip
+      - name: Ekstrak proyek.zip
+        run: |
+          unzip -o proyek.zip -d extracted_project
+          if [ -d "extracted_project/app" ]; then
+            cp -rn extracted_project/* .
+          else
+            SUBDIR=$(find extracted_project -mindepth 1 -maxdepth 1 -type d | head -n 1)
+            cp -rn "$SUBDIR"/* .
+          fi
 
-      - uses: actions/setup-java@v4
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: 17
+          java-version: '17'
+          distribution: 'temurin'
 
-      - uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: 8.7
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Generate Gradle wrapper
-        run: gradle wrapper --gradle-version 8.7
+      - name: Beri Izin Eksekusi Gradle
+        run: chmod +x gradlew
 
-      - name: Generate Temporary Keystore
+      - name: Rakit APK Release (Unsigned)
+        run: ./gradlew assembleRelease
+
+      - name: Decode Keystore Permanen dari Secrets
         run: |
-          keytool -genkey -v -keystore release.keystore -alias trendswidget -keyalg RSA -keysize 2048 -validity 10000 -storepass android123 -keypass android123 -dname "CN=TrendsWidget, OU=Dev, O=TrendsWidget, L=Jakarta, S=Jakarta, C=ID"
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > release-keystore.jks
 
-      - name: Build Unsigned Release APK
+      - name: Zipalign & Sign APK dengan Keystore Permanen
         run: |
-          chmod +x ./gradlew
-          ./gradlew assembleRelease
-
-      - name: Sign Release APK
-        run: |
-          BUILD_TOOLS=$(find $ANDROID_HOME/build-tools -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
           UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          $BUILD_TOOLS/zipalign -v -p 4 "$UNSIGNED_APK" app-release-aligned.apk
-          $BUILD_TOOLS/apksigner sign --ks release.keystore --ks-key-alias trendswidget --ks-pass pass:android123 --key-pass pass:android123 --out TrendsWidget-v1.0.${{ github.run_number }}-release.apk app-release-aligned.apk
 
-      - name: Publish Release APK to GitHub Releases
+          $BUILD_TOOLS/zipalign -v -p 4 "$UNSIGNED_APK" app-aligned.apk
+
+          $BUILD_TOOLS/apksigner sign \
+            --ks release-keystore.jks \
+            --ks-key-alias "${{ secrets.KEY_ALIAS }}" \
+            --ks-pass "pass:${{ secrets.KEYSTORE_PASSWORD }}" \
+            --key-pass "pass:${{ secrets.KEY_PASSWORD }}" \
+            --out "Trendwidget-${{ github.event.inputs.version_name }}-release.apk" \
+            app-aligned.apk
+
+          $BUILD_TOOLS/apksigner verify "Trendwidget-${{ github.event.inputs.version_name }}-release.apk"
+
+      - name: Hapus Keystore Sementara dari Runner
+        if: always()
+        run: rm -f release-keystore.jks
+
+      - name: Terbitkan ke GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}-release
-          name: TrendsWidget v1.0.${{ github.run_number }} (Release Final)
-          files: TrendsWidget-v1.0.${{ github.run_number }}-release.apk
+          tag_name: ${{ github.event.inputs.version_name }}
+          name: Trendwidget ${{ github.event.inputs.version_name }}
+          files: Trendwidget-${{ github.event.inputs.version_name }}-release.apk
+          generate_release_notes: true
