@@ -1,0 +1,50 @@
+name: Build Release APK
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract proyek.zip
+        run: unzip -o proyek.zip
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.7
+
+      - name: Generate Gradle wrapper
+        run: gradle wrapper --gradle-version 8.7
+
+      - name: Generate Temporary Keystore
+        run: |
+          keytool -genkey -v -keystore release.keystore -alias trendswidget -keyalg RSA -keysize 2048 -validity 10000 -storepass android123 -keypass android123 -dname "CN=TrendsWidget, OU=Dev, O=TrendsWidget, L=Jakarta, S=Jakarta, C=ID"
+
+      - name: Build Unsigned Release APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease
+
+      - name: Sign Release APK
+        run: |
+          BUILD_TOOLS=$(find $ANDROID_HOME/build-tools -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          $BUILD_TOOLS/zipalign -v -p 4 "$UNSIGNED_APK" app-release-aligned.apk
+          $BUILD_TOOLS/apksigner sign --ks release.keystore --ks-key-alias trendswidget --ks-pass pass:android123 --key-pass pass:android123 --out TrendsWidget-v1.0.${{ github.run_number }}-release.apk app-release-aligned.apk
+
+      - name: Publish Release APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}-release
+          name: TrendsWidget v1.0.${{ github.run_number }} (Release Final)
+          files: TrendsWidget-v1.0.${{ github.run_number }}-release.apk
