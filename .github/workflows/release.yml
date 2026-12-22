@@ -1,34 +1,107 @@
 name: Build & Release Final (Signed)
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - '*.zip'
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Nama Versi Rilis (contoh: v1.0.1)'
-        required: true
-        default: 'v1.0.1'
+        description: 'Nama Versi Rilis (kosongkan agar otomatis mulai dari v1.0.80)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
 jobs:
   build-release:
+    # Mencegah workflow berjalan 2x saat bot merapikan nama file proyek.zip
+    if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Extract proyek.zip
-        run: unzip -o proyek.zip
+      - name: Tentukan Nomor Build & Versi (Pasti Mulai 1.0.80)
+        id: meta
+        run: |
+          git fetch --tags --force
+          
+          # Cari angka versi terakhir dari tag GitHub (misal v1.0.80 -> ambil 80)
+          LAST_NUM=$(git tag -l "v1.0.*" | sed 's/v1\.0\.//' | grep -E '^[0-9]+$' | sort -n | tail -n 1)
+
+          # Jika belum ada tag atau masih di bawah 80, paksa mulai dari 80
+          if [ -z "$LAST_NUM" ] || [ "$LAST_NUM" -lt 80 ]; then
+            BUILD_NUM=80
+          else
+            BUILD_NUM=$((LAST_NUM + 1))
+          fi
+
+          echo "BUILD_NUM=$BUILD_NUM" >> $GITHUB_OUTPUT
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.version_name }}" ]; then
+            echo "VERSION=${{ github.event.inputs.version_name }}" >> $GITHUB_OUTPUT
+          else
+            echo "VERSION=v1.0.$BUILD_NUM" >> $GITHUB_OUTPUT
+          fi
+
+          echo "🚀 Versi yang akan dibuat: v1.0.$BUILD_NUM"
+
+      - name: Deteksi ZIP Terbaru, Timpa proyek.zip & Ekstrak
+        run: |
+          # Cari file .zip yang paling baru di-commit/upload ke repo
+          LATEST_ZIP=$(git log -n 1 --pretty=format: --name-only --diff-filter=AM -- "*.zip" | head -n 1)
+
+          # Cadangan jika dijalankan manual tanpa upload baru, ambil file .zip mana saja di root
+          if [ -z "$LATEST_ZIP" ] || [ ! -f "$LATEST_ZIP" ]; then
+            LATEST_ZIP=$(find . -maxdepth 1 -name "*.zip" -printf "%T@ %P\n" | sort -nr | head -n 1 | cut -d' ' -f2-)
+          fi
+
+          if [ -z "$LATEST_ZIP" ]; then
+            echo "❌ Error: Tidak ada file .zip ditemukan di repositori!"
+            exit 1
+          fi
+
+          echo "✅ File ZIP terdeteksi: $LATEST_ZIP"
+
+          # Hapus semua file .zip lain (termasuk proyek.zip lama) selain ZIP terbaru
+          find . -maxdepth 1 -name "*.zip" ! -name "$LATEST_ZIP" -delete
+
+          # Ubah nama file terbaru menjadi proyek.zip jika namanya berbeda (misal proyek(1).zip)
+          if [ "$LATEST_ZIP" != "proyek.zip" ]; then
+            mv -f "$LATEST_ZIP" proyek.zip
+            echo "🔄 Mengganti nama $LATEST_ZIP -> proyek.zip"
+          fi
+
+          # Ekstrak isi proyek.zip untuk proses build APK
+          unzip -o proyek.zip
+
+      - name: Simpan Perubahan ZIP Bersih ke Repositori
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          
+          # Simpan hanya perubahan pada proyek.zip
+          git add -A "*.zip"
+          if ! git diff --cached --quiet; then
+            git commit -m "Auto-update: timpa proyek.zip dengan versi terbaru"
+            git push
+          fi
 
       - name: Otomatis Naikkan versionCode & Sesuaikan versionName
         run: |
           GRADLE_FILE=$(find app -maxdepth 1 -name "build.gradle*" | head -n 1)
-          CLEAN_VERSION=$(echo "${{ github.event.inputs.version_name }}" | sed 's/^v//')
+          CLEAN_VERSION=$(echo "${{ steps.meta.outputs.VERSION }}" | sed 's/^v//')
+          BUILD_NUM="${{ steps.meta.outputs.BUILD_NUM }}"
           
-          echo "Memperbarui $GRADLE_FILE -> versionCode: ${{ github.run_number }}, versionName: $CLEAN_VERSION"
+          echo "Memperbarui $GRADLE_FILE -> versionCode: $BUILD_NUM, versionName: $CLEAN_VERSION"
           
-          sed -i -E "s/(versionCode[[:space:]]*=*[[:space:]]*)[0-9]+/\1${{ github.run_number }}/" "$GRADLE_FILE"
+          sed -i -E "s/(versionCode[[:space:]]*=*[[:space:]]*)[0-9]+/\1$BUILD_NUM/" "$GRADLE_FILE"
           sed -i -E "s/(versionName[[:space:]]*=*[[:space:]]*)\"[^\"]+\"/\1\"$CLEAN_VERSION\"/" "$GRADLE_FILE"
 
       - uses: actions/setup-java@v4
@@ -64,10 +137,10 @@ jobs:
             --ks-key-alias "${{ secrets.KEY_ALIAS }}" \
             --ks-pass "pass:${{ secrets.KEYSTORE_PASSWORD }}" \
             --key-pass "pass:${{ secrets.KEY_PASSWORD }}" \
-            --out "TrendsWidget-${{ github.event.inputs.version_name }}-release.apk" \
+            --out "TrendsWidget-${{ steps.meta.outputs.VERSION }}-release.apk" \
             app-aligned.apk
 
-          $BUILD_TOOLS/apksigner verify "TrendsWidget-${{ github.event.inputs.version_name }}-release.apk"
+          $BUILD_TOOLS/apksigner verify "TrendsWidget-${{ steps.meta.outputs.VERSION }}-release.apk"
 
       - name: Hapus Keystore Sementara dari Runner
         if: always()
@@ -76,7 +149,9 @@ jobs:
       - name: Publish Release APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.version_name }}
-          name: TrendsWidget ${{ github.event.inputs.version_name }}
-          files: TrendsWidget-${{ github.event.inputs.version_name }}-release.apk
+          tag_name: ${{ steps.meta.outputs.VERSION }}
+          name: TrendsWidget ${{ steps.meta.outputs.VERSION }}
+          files: TrendsWidget-${{ steps.meta.outputs.VERSION }}-release.apk
           generate_release_notes: true
+          make_latest: true
+
