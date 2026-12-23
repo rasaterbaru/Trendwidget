@@ -109,9 +109,20 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Cache Gradle & Dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: 8.7
+          cache-disabled: true
 
       - name: Generate Gradle wrapper
         run: gradle wrapper --gradle-version 8.7
@@ -119,7 +130,7 @@ jobs:
       - name: Rakit APK Release (Unsigned)
         run: |
           chmod +x ./gradlew
-          ./gradlew assembleRelease
+          ./gradlew assembleRelease --build-cache
 
       - name: Decode Keystore Permanen dari Secrets
         run: |
@@ -154,4 +165,3 @@ jobs:
           files: TrendsWidget-${{ steps.meta.outputs.VERSION }}-release.apk
           generate_release_notes: true
           make_latest: true
-
